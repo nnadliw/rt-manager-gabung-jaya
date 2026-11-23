@@ -1,11 +1,14 @@
 "use strict";
 // Bump CACHE for every release that changes a shell asset.
 const CACHE_PREFIX = "rt-manager-static-";
-const CACHE = CACHE_PREFIX + "v1.1.0-r1";
+const CACHE = CACHE_PREFIX + "v1.2.0";
 const ASSETS = [
   "/index.html",
   "/app.css",
   "/mobile.css",
+  "/experience.css",
+  "/google-login.js",
+  "/views.js",
   "/core.js",
   "/qr.js",
   "/demo.js",

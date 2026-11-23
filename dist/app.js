@@ -40,7 +40,11 @@ let state,
   toastTimer;
 const titles = {
   dashboard: "Beranda",
-  more: "Lainnya",
+  more: "Menu",
+  account: "Akun saya",
+  finance: "Keuangan",
+  cash: "Saldo kas RT",
+  services: "Layanan",
   KK: "Kartu keluarga",
   Warga: "Data warga",
   iuran: "Iuran keluarga",
@@ -117,8 +121,32 @@ function allowed(group) {
 function name(table, id) {
   return state[table]?.find((x) => x.id === id)?.nama || id || "—";
 }
+const scriptLoads = {};
+function loadScript(src) {
+  if (!scriptLoads[src])
+    scriptLoads[src] = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = src;
+      script.onload = resolve;
+      script.onerror = () => {
+        delete scriptLoads[src];
+        script.remove();
+        reject(
+          new Error(
+            "Berkas aplikasi gagal dimuat. Periksa koneksi lalu coba lagi.",
+          ),
+        );
+      };
+      document.head.append(script);
+    });
+  return scriptLoads[src];
+}
 async function api(input) {
-  if (demo) return RTDemo.api(input);
+  if (demo) {
+    await loadScript("views.js");
+    await loadScript("demo.js");
+    return RTDemo.api(input);
+  }
   if (!navigator.onLine)
     throw new Error(
       "Koneksi terputus. Sambungkan internet lalu coba lagi. Isian Anda tetap tersedia.",
@@ -136,16 +164,24 @@ async function api(input) {
       "Koneksi backend belum tersedia. Periksa langkah pemasangan.",
     );
   }
-  if (res.status === 401) {
+  if (
+    res.status === 401 &&
+    !input.action.startsWith("auth.") &&
+    (input.action !== "boot" || state)
+  ) {
+    closePanel(true);
     state = null;
-    login();
+    generation++;
+    loadedGroups.clear();
+    pendingGroups.clear();
+    login("Sesi berakhir. Silakan masuk kembali.");
   }
-  if (!res.ok || body.error) throw new Error(body.error || "Permintaan gagal.");
+  if (!res.ok || body.error) {
+    const error = new Error(body.error || "Permintaan gagal.");
+    error.status = res.status;
+    throw error;
+  }
   return body.data;
-}
-async function refresh() {
-  state = await api({ action: "snapshot" });
-  render();
 }
 function dialog(title, body) {
   $("dialog-body").innerHTML =
@@ -155,41 +191,11 @@ function dialog(title, body) {
     button("Tutup", "close") +
     "</div>" +
     body;
+  formDirty = false;
+  $("dialog").classList.toggle("full-form", body.includes("<form"));
   if (!$("dialog").open) $("dialog").showModal();
-}
-function navItems() {
-  const common = [
-    "dashboard",
-    "iuran",
-    "Surat",
-    "Info",
-    "Laporan",
-    "Aset",
-    "Pinjaman",
-    "Ronda",
-  ];
-  if (state.me.role === "warga")
-    return ["dashboard", "Warga", ...common.slice(1)];
-  if (state.me.role === "bendahara")
-    return ["dashboard", "iuran", "Transaksi", "Tarif", "Dompet", "Info"];
-  return [
-    "dashboard",
-    "KK",
-    "Warga",
-    "iuran",
-    "Transaksi",
-    "Tarif",
-    "Dompet",
-    "Surat",
-    "Info",
-    "Laporan",
-    "Aset",
-    "Pinjaman",
-    "Ronda",
-    "Tamu",
-    ...(state.me.role === "admin" ? ["Akun", "audit"] : []),
-    ...(["admin", "ketua"].includes(state.me.role) ? ["Pengaturan"] : []),
-  ];
+  $("dialog").scrollTop = 0;
+  $("dialog-body").scrollTop = 0;
 }
 function canCreate(table) {
   if (
@@ -237,6 +243,10 @@ function routeIcon(value) {
   return (
     {
       dashboard: "home",
+      finance: "wallet",
+      cash: "wallet",
+      services: "grid",
+      account: "people",
       KK: "people",
       Warga: "people",
       iuran: "wallet",
@@ -256,56 +266,212 @@ function routeIcon(value) {
     }[value] || "grid"
   );
 }
+const routeGroups = {
+  Warga: "people",
+  KK: "people",
+  finance: "money",
+  iuran: "money",
+  Transaksi: "money",
+  Tarif: "money",
+  Dompet: "money",
+  cash: "money",
+  Surat: "letters",
+  Laporan: "reports",
+  Info: "info",
+  Ronda: "info",
+  Aset: "assets",
+  Pinjaman: "assets",
+  Tamu: "guests",
+  Akun: "accounts",
+  Pengaturan: "settings",
+  audit: "audit",
+  dashboard: "home",
+};
+const pageMemory = {};
+let loadedGroups = new Set(),
+  pendingGroups = new Map(),
+  generation = 0,
+  paintVersion = 0,
+  formDirty = false,
+  savingForm = false;
+function skeleton() {
+  return '<div class="skeleton" role="status" aria-label="Memuat data"><span class="sr-only">Sedang mengambil data RT…</span><div class="sk sk-hero"></div><div class="sk-grid"><div class="sk"></div><div class="sk"></div></div><div class="sk sk-row"></div><div class="sk sk-row"></div></div>';
+}
+function mergeData(data) {
+  const settings = data.Pengaturan;
+  Object.assign(state, {
+    ...data,
+    Pengaturan: settings?.length
+      ? [{ ...(state.Pengaturan[0] || {}), ...settings[0] }]
+      : state.Pengaturan,
+  });
+}
+async function ensureGroup(group, force = false) {
+  if (!group || (!force && loadedGroups.has(group))) return;
+  if (pendingGroups.has(group)) return pendingGroups.get(group);
+  const token = generation;
+  const pending = api({ action: "module", group }).then((data) => {
+    if (token !== generation) return;
+    mergeData(data);
+    loadedGroups.add(group);
+  });
+  pendingGroups.set(group, pending);
+  try {
+    await pending;
+  } finally {
+    if (pendingGroups.get(group) === pending) pendingGroups.delete(group);
+  }
+}
+async function refresh() {
+  generation++;
+  loadedGroups.clear();
+  pendingGroups.clear();
+  const boot = await api({ action: "boot" });
+  state = { ...RTCore.empty(), audit: [], kas: [], ...boot };
+  render();
+  await loadPage();
+}
+function navItems() {
+  const r = state.me.role;
+  if (r === "warga")
+    return [
+      "dashboard",
+      "iuran",
+      "cash",
+      "services",
+      "Surat",
+      "Laporan",
+      "Info",
+      "Ronda",
+      "Aset",
+      "Pinjaman",
+      "account",
+      "Warga",
+      "KK",
+    ];
+  if (r === "bendahara")
+    return [
+      "dashboard",
+      "finance",
+      "iuran",
+      "Transaksi",
+      "Tarif",
+      "Dompet",
+      "Info",
+      "account",
+    ];
+  return [
+    "dashboard",
+    "Warga",
+    "KK",
+    "finance",
+    "iuran",
+    "Transaksi",
+    "Tarif",
+    "Dompet",
+    "services",
+    "Surat",
+    "Laporan",
+    "Info",
+    "Aset",
+    "Pinjaman",
+    "Ronda",
+    "Tamu",
+    "more",
+    "account",
+    ...(r === "admin" ? ["Akun", "audit"] : []),
+    ...(["admin", "ketua"].includes(r) ? ["Pengaturan"] : []),
+  ];
+}
 function primaryRoutes() {
-  return state.me.role === "bendahara"
-    ? ["dashboard", "iuran", "Transaksi", "Info"]
-    : ["dashboard", "iuran", "Surat", "Info"];
+  return state.me.role === "warga"
+    ? ["dashboard", "iuran", "services", "Info", "account"]
+    : state.me.role === "bendahara"
+      ? ["dashboard", "finance", "Info", "account"]
+      : ["dashboard", "Warga", "finance", "services", "more"];
+}
+function navParent(value) {
+  if (["Surat", "Laporan", "services"].includes(value)) return "services";
+  if (
+    ["finance", "iuran", "Transaksi", "Tarif", "Dompet", "cash"].includes(value)
+  )
+    return state.me.role === "warga" ? "iuran" : "finance";
+  if (["KK", "Warga"].includes(value))
+    return state.me.role === "warga" ? "account" : "Warga";
+  if (["Info", "Ronda"].includes(value))
+    return primaryRoutes().includes("Info") ? "Info" : "more";
+  if (["Aset", "Pinjaman"].includes(value))
+    return state.me.role === "warga" ? "services" : "more";
+  if (["Akun", "audit", "Pengaturan", "Tamu"].includes(value)) return "more";
+  return value;
 }
 function navButton(value, compact = false) {
-  const label =
-    {
-      dashboard: "Beranda",
-      iuran: "Iuran",
-      Surat: "Surat",
-      Info: "Info RT",
-      Transaksi: "Kas",
-    }[value] || titles[value];
+  const labels = {
+    dashboard: "Beranda",
+    Warga: "Warga",
+    finance: "Keuangan",
+    iuran: "Iuran",
+    services: "Layanan",
+    Info: "Info RT",
+    account: "Akun",
+    more: "Menu",
+  };
+  const active = navParent(route) === value;
   return (
     '<button type="button" data-action="nav" data-id="' +
     value +
     '" class="' +
-    (route === value ? "active" : "") +
+    (active ? "active" : "") +
     '"' +
-    (route === value ? ' aria-current="page"' : "") +
+    (active ? ' aria-current="page"' : "") +
     ">" +
     icon(routeIcon(value)) +
     "<span>" +
-    esc(compact ? label : titles[value]) +
+    esc(compact ? labels[value] || titles[value] : titles[value]) +
     "</span></button>"
   );
 }
-function navigate(value, push = true) {
-  if (value !== "more" && !navItems().includes(value)) value = "dashboard";
-  if ($("dialog").open) $("dialog").close();
+function closePanel(force = false) {
+  if (savingForm && !force) return false;
+  if (
+    formDirty &&
+    !force &&
+    !confirm("Isian belum disimpan. Tutup formulir ini?")
+  )
+    return false;
+  formDirty = false;
+  $("dialog").close();
+  return true;
+}
+async function navigate(value, push = true) {
+  if (!state || savingForm) return;
+  if (!navItems().includes(value)) value = "dashboard";
+  if ($("dialog").open && !closePanel()) return;
+  if (
+    formDirty &&
+    !confirm("Perubahan belum disimpan. Tinggalkan halaman ini?")
+  )
+    return;
+  formDirty = false;
+  pageMemory[route] = {
+    ...(pageMemory[route] || {}),
+    filter,
+    scroll: window.scrollY,
+  };
   route = value;
-  filter = "";
+  filter = pageMemory[route]?.filter || "";
   if (push) history.pushState({ rtRoute: value }, "", "#" + value);
   render();
-  window.scrollTo(0, 0);
+  await loadPage();
+  window.scrollTo(0, pageMemory[route]?.scroll || 0);
 }
-function morePage() {
+function menuSection(title, items) {
   return (
-    '<div class="profile-card"><span class="profile-avatar">' +
-    esc(state.me.nama.charAt(0)) +
-    "</span><div><strong>" +
-    esc(state.me.nama) +
-    "</strong><small>" +
-    esc(state.me.email) +
-    '</small><span class="role-label">' +
-    esc(state.me.role) +
-    '</span></div></div><section class="menu-section"><h2>Layanan & administrasi</h2><div class="service-menu">' +
-    navItems()
-      .filter((r) => r !== "dashboard")
+    '<section class="menu-section"><h2>' +
+    title +
+    '</h2><div class="service-menu">' +
+    items
+      .filter((r) => navItems().includes(r))
       .map(
         (r) =>
           '<button type="button" data-action="nav" data-id="' +
@@ -319,24 +485,97 @@ function morePage() {
           "</button>",
       )
       .join("") +
-    '</div></section><section class="menu-section"><h2>Aplikasi</h2><div class="service-menu"><button type="button" data-action="install">' +
+    "</div></section>"
+  );
+}
+function morePage() {
+  return (
+    menuSection("Informasi RT", ["Info", "Ronda"]) +
+    menuSection("Operasional", ["Aset", "Pinjaman", "Tamu"]) +
+    menuSection("Administrasi", ["Akun", "Pengaturan", "audit"]) +
+    menuSection("Aplikasi", ["account"])
+  );
+}
+function accountPage() {
+  return (
+    '<div class="profile-card"><span class="profile-avatar">' +
+    esc(state.me.nama.charAt(0)) +
+    "</span><div><strong>" +
+    esc(state.me.nama) +
+    "</strong><small>" +
+    esc(state.me.email) +
+    '</small><span class="role-label">' +
+    esc(state.me.role) +
+    "</span></div></div>" +
+    (state.me.role === "warga"
+      ? menuSection("Keluarga saya", ["KK", "Warga"])
+      : "") +
+    '<section class="menu-section"><h2>Akses & bantuan</h2><div class="service-menu"><button data-action="google-link" type="button">' +
+    icon("shield") +
+    "<span>" +
+    (state.me.googleLinked
+      ? "Google sudah terhubung"
+      : "Hubungkan akun Google") +
+    '</span></button><button data-action="install" type="button">' +
     icon("install") +
-    "<span>Pasang ke layar utama</span>" +
-    icon("chevron") +
-    '</button><button type="button" data-action="refresh">' +
+    '<span>Pasang ke layar utama</span></button><button data-action="refresh" type="button">' +
     icon("refresh") +
-    "<span>Perbarui data</span>" +
-    icon("chevron") +
-    '</button><button type="button" data-action="logout" class="danger">' +
+    '<span>Perbarui data</span></button><button data-action="logout" type="button" class="danger">' +
     icon("logout") +
-    '<span>Keluar dari akun</span></button></div><p class="app-version">RT Manager · versi 1.1</p></section>'
+    '<span>Keluar dari akun</span></button></div><p class="muted-caption">Untuk perubahan data keluarga atau bantuan akses, hubungi pengurus RT.</p><p class="app-version">RT Manager · versi 1.2</p></section>'
+  );
+}
+function servicesPage() {
+  return (
+    '<div class="service-cards">' +
+    [
+      ["Surat", "letter", "Urus surat", "Ajukan surat dan pantau hasilnya."],
+      [
+        "Laporan",
+        "chat",
+        "Laporan warga",
+        "Sampaikan masalah dan lihat tindak lanjut.",
+      ],
+      ...(state.me.role === "warga"
+        ? [
+            [
+              "Aset",
+              "box",
+              "Aset lingkungan",
+              "Lihat inventaris dan ketersediaan.",
+            ],
+            [
+              "Pinjaman",
+              "box",
+              "Pinjaman keluarga",
+              "Pantau barang yang sedang dipinjam.",
+            ],
+          ]
+        : []),
+    ]
+      .map(
+        ([r, i, label, sub]) =>
+          '<button type="button" class="service-tile" data-action="nav" data-id="' +
+          r +
+          '"><span class="quick-icon">' +
+          icon(i) +
+          "</span><strong>" +
+          label +
+          "</strong><span>" +
+          sub +
+          "</span></button>",
+      )
+      .join("") +
+    "</div>"
   );
 }
 function render() {
-  if (route !== "more" && !navItems().includes(route)) route = "dashboard";
+  if (!navItems().includes(route)) route = "dashboard";
+  const title = titles[route],
+    home = route === "dashboard";
   const banner = demo
     ? '<div class="demo-banner"><strong>Mode contoh</strong><select id="demo-role" aria-label="Peran demo">' +
-      ["admin", "bendahara", "warga"]
+      ["admin", "ketua", "sekretaris", "bendahara", "warga"]
         .map(
           (r) =>
             "<option " +
@@ -350,47 +589,41 @@ function render() {
       button("Ulangi", "reset") +
       "</div>"
     : "";
-  const greeting = state.me.role === "warga" ? "Ruang warga" : "Ruang pengurus";
-  const title = route === "more" ? "Semua layanan" : titles[route];
-  const heading =
-    route === "dashboard"
-      ? '<div class="welcome"><small>' +
-        greeting +
-        "</small><h1>Halo, " +
-        esc(state.me.nama.split(" ")[0]) +
-        "</h1><p>" +
-        esc(state.Pengaturan[0]?.nama || "RT Manager") +
-        "</p></div>"
-      : "<div><h1>" +
-        title +
-        '</h1><p class="muted">' +
-        (descriptions[route] || "") +
-        "</p></div>";
+  const primary = primaryRoutes();
   $("app").innerHTML =
     banner +
     '<div class="shell"><aside class="sidebar"><a class="brand" href="' +
     (demo ? "?demo=1" : "/") +
     '"><img src="icons/icon-192.png" alt="">RT Manager</a><p class="sidebar-label">' +
-    esc(state.Pengaturan[0]?.nama || "Administrasi RT") +
+    esc(state.Pengaturan[0]?.nama || "Lingkungan kita") +
     '</p><nav aria-label="Navigasi utama">' +
-    navItems()
-      .map((r) => navButton(r))
-      .join("") +
-    navButton("more") +
-    '</nav></aside><div class="workspace"><header class="topbar"><div class="app-bar-title">' +
-    (route === "dashboard"
+    primary.map((r) => navButton(r)).join("") +
+    '</nav><p class="sidebar-label sidebar-foot">Administrasi lebih mudah.<br>Lingkungan lebih dekat.</p></aside><div class="workspace"><header class="topbar"><div class="app-bar-title">' +
+    (home
       ? '<img src="icons/icon-192.png" alt="" class="app-logo"><span>RT Manager</span>'
-      : '<button type="button" class="icon-button" data-action="back" aria-label="Kembali ke beranda">' +
+      : '<button type="button" class="icon-button" data-action="back" aria-label="Kembali">' +
         icon("back") +
         "</button><span>" +
-        title +
+        esc(title) +
         "</span>") +
     '</div><div class="actions"><button type="button" class="icon-button" data-action="refresh" aria-label="Muat ulang data">' +
     icon("refresh") +
-    '</button><button type="button" data-action="nav" data-id="more" class="avatar-button" aria-label="Akun dan layanan">' +
+    '</button><button type="button" data-action="nav" data-id="account" class="avatar-button" aria-label="Akun saya">' +
     esc(state.me.nama.charAt(0)) +
     '</button></div></header><main class="content" id="main-content"><div class="pagehead">' +
-    heading +
+    (home
+      ? '<div class="welcome"><small>' +
+        (state.me.role === "warga" ? "Ruang warga" : "Ruang pengurus") +
+        "</small><h1>Halo, " +
+        esc(state.me.nama.split(" ")[0]) +
+        "</h1><p>" +
+        esc(state.Pengaturan[0]?.nama) +
+        "</p></div>"
+      : "<div><h1>" +
+        esc(title) +
+        '</h1><p class="muted">' +
+        esc(descriptions[route] || "") +
+        "</p></div>") +
     '<div class="actions">' +
     (canCreate(route)
       ? button(
@@ -408,207 +641,202 @@ function render() {
     (["Warga", "Transaksi"].includes(route)
       ? button("Ekspor Excel", "export", "", route, "export-button")
       : "") +
-    '</div></div><div id="page"></div></main><nav class="bottom-nav" aria-label="Navigasi bawah">' +
-    primaryRoutes()
-      .map((r) => navButton(r, true))
-      .join("") +
-    '<button type="button" data-action="nav" data-id="more" class="' +
-    (!primaryRoutes().includes(route) ? "active" : "") +
-    '"' +
-    (route === "more" ? ' aria-current="page"' : "") +
-    ">" +
-    icon("grid") +
-    "<span>Lainnya</span></button></nav></div></div>";
-  renderPage();
+    '</div></div><div id="page">' +
+    skeleton() +
+    '</div><p id="updated-at" class="muted-caption"></p></main><nav class="bottom-nav" aria-label="Navigasi bawah" style="--nav-count:' +
+    primary.length +
+    '">' +
+    primary.map((r) => navButton(r, true)).join("") +
+    "</nav></div></div>";
   if (demo)
     $("demo-role").onchange = async (e) => {
+      if (formDirty && !confirm("Tinggalkan isian yang belum disimpan?"))
+        return;
       RTDemo.setRole(e.target.value);
       route = "dashboard";
-      history.replaceState({ rtRoute: route }, "", "#dashboard");
+      filter = "";
+      Object.keys(pageMemory).forEach((k) => delete pageMemory[k]);
+      history.replaceState({}, "", "#dashboard");
       await run(refresh);
     };
 }
+async function loadPage() {
+  const stamp = ++paintVersion,
+    view = route;
+  const timer = setTimeout(() => {
+    if (
+      stamp === paintVersion &&
+      $("page") &&
+      !loadedGroups.has(routeGroups[view])
+    )
+      $("page").insertAdjacentHTML(
+        "beforeend",
+        '<p class="muted loading-note">Sedang mengambil data RT…</p>',
+      );
+  }, 3000);
+  try {
+    await ensureGroup(routeGroups[view]);
+    if (stamp !== paintVersion || !state) return;
+    renderPage();
+    if ($("updated-at") && state.updatedAt)
+      $("updated-at").textContent =
+        "Data diperbarui " +
+        new Date(state.updatedAt).toLocaleTimeString("id-ID", {
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+  } catch (error) {
+    if (stamp === paintVersion && state && $("page"))
+      $("page").innerHTML =
+        '<div class="empty"><h2>Data belum dapat dimuat</h2><p>' +
+        esc(error.message) +
+        "</p>" +
+        button("Coba lagi", "retry", "", "", "primary") +
+        "</div>";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function sectionTabs(items) {
+  return (
+    '<nav class="section-tabs" aria-label="Bagian halaman">' +
+    items
+      .filter((r) => navItems().includes(r))
+      .map(
+        (r) =>
+          '<button type="button" data-action="nav" data-id="' +
+          r +
+          '" class="' +
+          (route === r ? "active" : "") +
+          '"' +
+          (route === r ? ' aria-current="page"' : "") +
+          ">" +
+          esc(
+            {
+              Warga: "Anggota",
+              KK: "Keluarga",
+              iuran: "Iuran",
+              Transaksi: "Transaksi",
+              cash: "Kas RT",
+              Info: "Kabar RT",
+              Ronda: "Jadwal ronda",
+              Aset: "Inventaris",
+              Pinjaman: "Peminjaman",
+              Tarif: "Tarif",
+              Dompet: "Dompet",
+            }[r] || titles[r],
+          ) +
+          "</button>",
+      )
+      .join("") +
+    "</nav>"
+  );
+}
+function pageTabs() {
+  if (["Warga", "KK"].includes(route)) return sectionTabs(["KK", "Warga"]);
+  if (["iuran", "Transaksi", "Tarif", "Dompet", "cash"].includes(route))
+    return sectionTabs(
+      state.me.role === "warga"
+        ? ["iuran", "cash"]
+        : ["finance", "iuran", "Transaksi", "Dompet", "Tarif"],
+    );
+  if (["Aset", "Pinjaman"].includes(route))
+    return sectionTabs(["Aset", "Pinjaman"]);
+  if (["Info", "Ronda"].includes(route)) return sectionTabs(["Info", "Ronda"]);
+  if (["Surat", "Laporan"].includes(route))
+    return sectionTabs(["services", "Surat", "Laporan"]);
+  return "";
+}
 function renderPage() {
   if (route === "more") $("page").innerHTML = morePage();
+  else if (route === "account") $("page").innerHTML = accountPage();
+  else if (route === "services") $("page").innerHTML = servicesPage();
   else if (route === "dashboard") $("page").innerHTML = dashboard();
-  else if (route === "iuran") $("page").innerHTML = iuran();
+  else if (route === "finance" || route === "cash")
+    $("page").innerHTML = financePage();
+  else if (route === "iuran") $("page").innerHTML = pageTabs() + iuran();
   else if (route === "Pengaturan") settingsPage();
-  else if (route === "Info" && state.me.role === "warga")
-    $("page").innerHTML =
-      state.Info.map(
-        (x) =>
-          '<article class="article"><small>' +
-          esc(x.jenis) +
-          " · " +
-          dateLabel(x.tanggal) +
-          "</small><h2>" +
-          esc(x.judul) +
-          "</h2><p>" +
-          esc(x.isi) +
-          "</p></article>",
-      ).join("") || '<div class="empty">Belum ada informasi terbit.</div>';
   else listPage();
+  if (route === "iuran") bindIuran();
 }
 function dashboard() {
-  const residents = state.Warga.filter((w) => w.status === "Aktif"),
-    families = state.KK.filter((k) => k.status === "Aktif"),
-    balance = state.kas.reduce((n, k) => n + k.saldo, 0);
-  const period = today().slice(0, 7),
-    tariffs = state.Tarif.filter((t) => t.status === "Aktif" || t.akhirBulan);
-  const due = families.reduce(
-    (n, k) =>
-      n +
-      tariffs.reduce(
-        (a, t) => a + RTCore.unpaid(state, k.id, t, period).length * t.nominal,
-        0,
-      ),
-    0,
-  );
-  const isResident = state.me.role === "warga",
-    isTreasurer = state.me.role === "bendahara";
-  const cards = [
-    ["Saldo kas RT", money(balance), "hero"],
-    [isResident ? "Tunggakan keluarga" : "Iuran belum dibayar", money(due), ""],
-    [isResident ? "Anggota keluarga" : "Warga aktif", residents.length, ""],
-    [
-      "Pengajuan surat",
-      state.Surat.filter((s) => s.status === "Diajukan").length,
-      "",
-    ],
-  ];
-  const graphMonths = Array.from({ length: 6 }, (_, i) => {
-    const d = new Date(period + "-01T12:00:00");
-    d.setMonth(d.getMonth() - 5 + i);
-    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
-  });
-  const flows = graphMonths.map((m) => {
-    const list = state.Transaksi.filter(
-      (t) => t.status === "Tercatat" && t.tanggal.startsWith(m),
-    );
-    return {
-      month: m,
-      in: list
-        .filter((t) => t.jenis !== "Pengeluaran")
-        .reduce((n, t) => n + t.jumlah, 0),
-      out: list
-        .filter((t) => t.jenis === "Pengeluaran")
-        .reduce((n, t) => n + t.jumlah, 0),
-    };
-  });
-  const max = Math.max(1, ...flows.flatMap((f) => [f.in, f.out]));
-  const age = (w) =>
-    Math.floor((Date.now() - Date.parse(w.tanggalLahir)) / (365.25 * 86400000));
-  const stats = [
-    ["Keluarga aktif", families.length],
-    [
-      "Laki-laki",
-      residents.filter((w) => w.jenisKelamin === "Laki-laki").length,
-    ],
-    [
-      "Perempuan",
-      residents.filter((w) => w.jenisKelamin === "Perempuan").length,
-    ],
-    ["Anak (0–17 tahun)", residents.filter((w) => age(w) < 18).length],
-    [
-      "Dewasa (18–59 tahun)",
-      residents.filter((w) => age(w) >= 18 && age(w) < 60).length,
-    ],
-    ["Lansia (60+ tahun)", residents.filter((w) => age(w) >= 60).length],
-  ];
-  const quick = isResident
+  const h = state.home,
+    resident = state.me.role === "warga",
+    finance = allowed(RTCore.finance);
+  const quick = resident
     ? [
-        ["Surat", "letter", "Ajukan surat", "create"],
-        ["iuran", "wallet", "Cek iuran", "nav"],
-        ["Laporan", "chat", "Lapor warga", "create"],
-        ["Ronda", "shield", "Jadwal ronda", "nav"],
+        ["Surat", "Ajukan surat", "create", "letter"],
+        ["iuran", "Cek iuran", "nav", "wallet"],
+        ["Laporan", "Buat laporan", "create", "chat"],
+        ["Ronda", "Jadwal ronda", "nav", "shield"],
       ]
     : [
         [
           "iuran",
+          finance ? "Catat iuran" : "Lihat iuran",
+          finance ? "pay" : "nav",
           "wallet",
-          allowed(RTCore.finance) ? "Catat iuran" : "Cek iuran",
-          allowed(RTCore.finance) ? "pay" : "nav",
         ],
-        ["Warga", "people", "Data warga", "nav"],
-        ["Surat", "letter", "Urus surat", "nav"],
-        ["Laporan", "chat", "Laporan", "nav"],
+        ["Warga", "Data warga", "nav", "people"],
+        ["Surat", "Urus surat", "nav", "letter"],
+        ["Laporan", "Laporan", "nav", "chat"],
       ];
-  const quickAllowed = quick.filter(([r]) => navItems().includes(r));
-  return (
+  const q = quick.filter(([r]) => navItems().includes(r));
+  const hero =
     '<section class="balance-card"><div class="balance-label">' +
     icon("wallet") +
-    '<span>Saldo kas lingkungan</span><span class="balance-period">' +
-    esc(monthLabel(period)) +
+    "<span>" +
+    (resident ? "Iuran keluarga belum dibayar" : "Saldo kas lingkungan") +
+    '</span><span class="balance-period">' +
+    esc(monthLabel(h.period)) +
     '</span></div><div class="balance-amount">' +
-    money(balance) +
+    money(resident ? h.due : h.balance) +
     '</div><div class="balance-foot"><span>' +
-    state.kas.length +
-    " dompet kas</span>" +
+    (resident
+      ? h.due
+        ? "Cek rincian bulan dan iuran"
+        : "Semua iuran sudah tercatat"
+      : h.kas.length + " dompet kas") +
+    "</span>" +
     button(
-      isResident ? "Lihat iuran" : "Lihat transaksi",
+      resident ? "Lihat iuran" : "Buka keuangan",
       "nav",
-      isResident ? "iuran" : "Transaksi",
+      resident ? "iuran" : "finance",
       "",
       "balance-link",
     ) +
-    '</div></section><div class="quick-actions">' +
-    quickAllowed
-      .map(
-        ([r, i, label, action]) =>
-          '<button type="button" data-action="' +
-          action +
-          '" data-id="' +
-          (action === "nav" ? r : "") +
-          '" data-table="' +
-          (action === "create" ? r : "") +
-          '"><span class="quick-icon">' +
-          icon(i) +
-          "</span><span>" +
-          label +
-          "</span></button>",
-      )
-      .join("") +
-    '</div><div class="cards stats-cards">' +
-    cards
-      .slice(1)
-      .map(
-        ([label, value]) =>
-          '<section class="card stat-card"><small>' +
-          label +
-          '</small><div class="value">' +
-          value +
-          "</div></section>",
-      )
-      .join("") +
-    '</div><div class="twocol"><div class="stack">' +
-    (!isResident
-      ? '<section class="card"><h2>Arus kas 6 bulan</h2><div class="graph">' +
-        flows
-          .map(
-            (f) =>
-              '<div class="group" title="' +
-              esc(
-                monthLabel(f.month) +
-                  " · Masuk " +
-                  money(f.in) +
-                  " · Keluar " +
-                  money(f.out),
-              ) +
-              '"><i style="height:' +
-              (f.in / max) * 105 +
-              'px"></i><i class="out" style="height:' +
-              (f.out / max) * 105 +
-              'px"></i><span>' +
-              monthLabel(f.month).split(" ")[0].slice(0, 3) +
-              "</span></div>",
-          )
-          .join("") +
-        '</div><div class="legend"><span>Pemasukan</span><span>Pengeluaran</span></div></section>'
-      : "") +
-    '<section class="card"><h2>Kabar lingkungan</h2>' +
-    state.Info.filter((i) => i.status === "Terbit")
-      .slice(-3)
-      .reverse()
+    "</div></section>";
+  const queue =
+    state.me.role === "bendahara"
+      ? '<div class="task-banner"><div><strong>Iuran belum tercatat</strong><p>' +
+        money(h.due) +
+        " dari seluruh keluarga aktif.</p></div>" +
+        button("Cek iuran", "nav", "iuran") +
+        "</div>"
+      : '<section class="task-section"><h2>' +
+        (resident ? "Pengajuan saya" : "Perlu ditindaklanjuti") +
+        '</h2><div class="task-grid">' +
+        button(
+          (resident ? "Surat diajukan" : "Surat masuk") + " · " + h.letters,
+          "queue",
+          "Surat",
+          "Diajukan",
+        ) +
+        button(
+          (resident ? "Perlu perbaikan" : "Surat perbaikan") +
+            " · " +
+            h.revision,
+          "queue",
+          "Surat",
+          "Perbaikan",
+        ) +
+        button("Laporan aktif · " + h.reports, "queue", "Laporan", "Aktif") +
+        "</div></section>";
+  const news =
+    '<section class="card"><div class="section-heading"><h2>Kabar lingkungan</h2>' +
+    button("Semua", "nav", "Info", "", "small") +
+    "</div>" +
+    (h.news
       .map(
         (i) =>
           '<div class="row"><div><strong>' +
@@ -621,98 +849,181 @@ function dashboard() {
           button("Baca", "detail", i.id, "Info", "small") +
           "</div>",
       )
-      .join("") +
-    (state.Info.length
-      ? ""
-      : '<p class="muted">Pengumuman akan tampil di sini.</p>') +
-    '</section></div><div class="stack"><section class="card"><h2>' +
-    (isResident || isTreasurer ? "Kas lingkungan" : "Statistik warga") +
-    "</h2>" +
-    (isResident || isTreasurer
-      ? state.kas
-          .map(
-            (k) =>
-              '<div class="row"><span>' +
-              esc(k.nama) +
-              "</span><strong>" +
-              money(k.saldo) +
-              "</strong></div>",
-          )
-          .join("")
-      : stats
-          .map(
-            ([label, n]) =>
-              '<div class="row"><span>' +
-              label +
-              "</span><strong>" +
-              n +
-              "</strong></div>",
-          )
-          .join("")) +
-    "</section></div></div>"
-  );
-}
-function iuran() {
-  const period = today().slice(0, 7),
-    tariffs = state.Tarif.filter((t) => t.status === "Aktif" || t.akhirBulan);
-  const rows = [];
-  for (const kk of state.KK.filter((k) => k.status === "Aktif"))
-    for (const t of tariffs) {
-      const due = RTCore.unpaid(state, kk.id, t, period);
-      rows.push([
-        esc(kk.nama),
-        esc(t.nama),
-        money(t.nominal),
-        due.length
-          ? '<span class="sub">' +
-            due.map(monthLabel).map(esc).join("<br>") +
-            "</span>"
-          : "—",
-        money(due.length * t.nominal),
-        badge(due.length ? "Belum lunas" : "Lunas"),
-        allowed(RTCore.finance)
-          ? button("Catat bayar", "pay", kk.id, t.id, "small")
-          : "",
-      ]);
-    }
+      .join("") || '<p class="muted">Belum ada kabar terbaru.</p>') +
+    "</section>";
   return (
-    '<div class="toolbar"><p class="muted">Tagihan sampai ' +
-    monthLabel(period) +
-    "</p>" +
-    (allowed(RTCore.finance)
-      ? button("Catat pembayaran", "pay", "", "", "primary")
-      : "") +
-    "</div>" +
-    tableHTML(
-      [
-        "Keluarga",
-        "Jenis iuran",
-        "Per bulan",
-        "Belum dibayar",
-        "Total",
-        "Status",
-        "",
-      ],
-      rows,
-    ) +
-    '<h2 style="margin-top:2rem">Riwayat pembayaran</h2>' +
-    tableHTML(
-      ["Tanggal", "Keluarga", "Bulan", "Jumlah", "Status", ""],
-      state.Transaksi.filter((t) => t.jenis === "Iuran")
-        .slice(-30)
-        .reverse()
-        .map((t) => [
-          dateLabel(t.tanggal),
-          esc(name("KK", t.kkId)),
-          t.bulan.map(monthLabel).map(esc).join(", "),
-          money(t.jumlah),
-          badge(t.status),
-          button("Lihat", "detail", t.id, "Transaksi", "small"),
-        ]),
-    ) +
-    '<p class="muted-caption">Pembayaran tunai atau transfer dicatat pengurus setelah dana diterima.</p>'
+    (resident ? hero + queue : queue + hero) +
+    '<div class="quick-actions">' +
+    q
+      .map(
+        ([r, label, a, i]) =>
+          '<button type="button" data-action="' +
+          a +
+          '" data-id="' +
+          (a === "nav" ? r : "") +
+          '" data-table="' +
+          (a === "create" ? r : "") +
+          '"><span class="quick-icon">' +
+          icon(i) +
+          "</span><span>" +
+          label +
+          "</span></button>",
+      )
+      .join("") +
+    '</div><div class="cards stats-cards"><section class="card"><small>' +
+    (resident ? "Anggota keluarga" : "Warga aktif") +
+    '</small><div class="value">' +
+    h.residents +
+    '</div></section><section class="card"><small>' +
+    (resident ? "Saldo kas RT" : "Keluarga aktif") +
+    '</small><div class="value">' +
+    (resident ? money(h.balance) : h.families) +
+    '</div></section></div><div class="twocol"><div class="stack">' +
+    news +
+    '</div><div class="stack">' +
+    (resident
+      ? '<section class="card"><h2>Jadwal ronda terdekat</h2>' +
+        (h.rounds
+          .map(
+            (r) =>
+              '<div class="row"><div><strong>' +
+              esc(r.regu) +
+              "</strong><small>" +
+              dateLabel(r.tanggal) +
+              "</small></div>" +
+              button("Lihat", "nav", "Ronda", "", "small") +
+              "</div>",
+          )
+          .join("") ||
+          '<p class="muted">Jadwal berikutnya belum tersedia.</p>') +
+        "</section>"
+      : state.me.role === "bendahara"
+        ? '<section class="card"><h2>Dompet kas</h2>' +
+          h.kas
+            .map(
+              (k) =>
+                '<div class="row"><span>' +
+                esc(k.nama) +
+                "</span><strong>" +
+                money(k.saldo) +
+                "</strong></div>",
+            )
+            .join("") +
+          "</section>"
+        : '<section class="card"><h2>Statistik warga</h2>' +
+          h.stats
+            .map(
+              ([l, v]) =>
+                '<div class="row"><span>' +
+                l +
+                "</span><strong>" +
+                v +
+                "</strong></div>",
+            )
+            .join("") +
+          "</section>") +
+    "</div></div>"
   );
 }
+function financePage() {
+  const resident = state.me.role === "warga",
+    total = state.kas.reduce((a, k) => a + k.saldo, 0);
+  const period = today().slice(0, 7),
+    tx = state.Transaksi.filter(
+      (t) => t.status === "Tercatat" && t.tanggal.startsWith(period),
+    );
+  return (
+    sectionTabs(
+      resident
+        ? ["iuran", "cash"]
+        : ["finance", "iuran", "Transaksi", "Dompet", "Tarif"],
+    ) +
+    '<section class="balance-card"><div class="balance-label">Saldo kas RT</div><div class="balance-amount">' +
+    money(total) +
+    '</div><div class="balance-foot">' +
+    esc(monthLabel(period)) +
+    '</div></section><div class="wallet-grid">' +
+    state.kas
+      .map(
+        (k) =>
+          '<article class="card"><small>' +
+          esc(k.nama) +
+          "</small><h2>" +
+          money(k.saldo) +
+          "</h2></article>",
+      )
+      .join("") +
+    "</div>" +
+    (resident
+      ? '<p class="notice">Saldo kas merupakan ringkasan seluruh dompet RT. Riwayat iuran keluarga tersedia pada tab Iuran.</p>'
+      : '<div class="cards"><article class="card"><small>Pemasukan bulan ini</small><h2>' +
+        money(
+          tx
+            .filter((t) => t.jenis !== "Pengeluaran")
+            .reduce((a, t) => a + t.jumlah, 0),
+        ) +
+        '</h2></article><article class="card"><small>Pengeluaran bulan ini</small><h2>' +
+        money(
+          tx
+            .filter((t) => t.jenis === "Pengeluaran")
+            .reduce((a, t) => a + t.jumlah, 0),
+        ) +
+        '</h2></article></div><div class="actions">' +
+        (allowed(RTCore.finance)
+          ? button("Catat pembayaran", "pay", "", "", "primary") +
+            button("Tambah transaksi", "create", "", "Transaksi")
+          : "") +
+        '</div><section class="card flow-card"><h2>Arus kas 6 bulan</h2>' +
+        flowChart() +
+        "</section>")
+  );
+}
+function flowChart() {
+  const period = today().slice(0, 7),
+    flows = Array.from({ length: 6 }, (_, i) => {
+      const d = new Date(period + "-01T12:00:00");
+      d.setMonth(d.getMonth() - 5 + i);
+      const month = d.toISOString().slice(0, 7),
+        ts = state.Transaksi.filter(
+          (t) => t.status === "Tercatat" && t.tanggal.startsWith(month),
+        );
+      return {
+        month,
+        in: ts
+          .filter((t) => t.jenis !== "Pengeluaran")
+          .reduce((a, t) => a + t.jumlah, 0),
+        out: ts
+          .filter((t) => t.jenis === "Pengeluaran")
+          .reduce((a, t) => a + t.jumlah, 0),
+      };
+    }),
+    max = Math.max(1, ...flows.flatMap((f) => [f.in, f.out]));
+  return (
+    '<div class="graph">' +
+    flows
+      .map(
+        (f) =>
+          '<div class="group" title="' +
+          esc(
+            monthLabel(f.month) +
+              " · Masuk " +
+              money(f.in) +
+              " · Keluar " +
+              money(f.out),
+          ) +
+          '"><i style="height:' +
+          (f.in / max) * 105 +
+          'px"></i><i class="out" style="height:' +
+          (f.out / max) * 105 +
+          'px"></i><span>' +
+          monthLabel(f.month).split(" ")[0].slice(0, 3) +
+          "</span></div>",
+      )
+      .join("") +
+    '</div><div class="legend"><span>Pemasukan</span><span>Pengeluaran</span></div>'
+  );
+}
+
 const columns = {
   KK: [
     ["nama", "Kepala / nama keluarga"],
@@ -859,33 +1170,353 @@ function tableHTML(headers, rows) {
     "</div>"
   );
 }
+function iuran() {
+  const mem = pageMemory.iuran || {},
+    tab = mem.tab || "tagihan",
+    search = mem.search || "",
+    status = mem.status || "",
+    period = today().slice(0, 7),
+    tariffs = state.Tarif.filter((t) => t.status === "Aktif" || t.akhirBulan),
+    rows = [];
+  for (const kk of state.KK.filter((k) => k.status === "Aktif"))
+    for (const t of tariffs) {
+      const due = RTCore.unpaid(state, kk.id, t, period),
+        total = due.length * t.nominal;
+      rows.push({ kk, t, due, total });
+    }
+  const visible = rows.filter(
+    (x) =>
+      (x.kk.nama + " " + x.t.nama)
+        .toLowerCase()
+        .includes(search.toLowerCase()) &&
+      (!status || (status === "Belum lunas" ? x.total > 0 : x.total === 0)),
+  );
+  let body = "";
+  if (tab === "tagihan")
+    body =
+      visible
+        .map(
+          ({ kk, t, due, total }) =>
+            '<article class="dues-card"><div class="record-header"><div><small>' +
+            esc(t.nama) +
+            "</small><h2>" +
+            esc(kk.nama) +
+            "</h2></div>" +
+            badge(total ? "Belum lunas" : "Lunas") +
+            '</div><strong class="dues-amount">' +
+            money(total) +
+            "</strong><p>" +
+            (due.length
+              ? due.length + " bulan · " + money(t.nominal) + " per bulan"
+              : "Seluruh iuran sampai " +
+                monthLabel(period) +
+                " sudah tercatat.") +
+            "</p>" +
+            (due.length
+              ? '<details><summary>Lihat rincian bulan</summary><div class="month-chips">' +
+                due
+                  .map((m) => "<span>" + esc(monthLabel(m)) + "</span>")
+                  .join("") +
+                "</div></details>"
+              : "") +
+            (allowed(RTCore.finance)
+              ? '<div class="actions">' +
+                button("Catat pembayaran", "pay", kk.id, t.id, "primary") +
+                "</div>"
+              : "") +
+            "</article>",
+        )
+        .join("") ||
+      '<div class="empty">Belum ada iuran yang sesuai. ' +
+        (allowed(RTCore.finance)
+          ? "Pastikan data keluarga dan tarif sudah tersedia."
+          : "Hubungi pengurus jika tagihan belum tersedia.") +
+        "</div>";
+  else {
+    const tx = state.Transaksi.filter(
+      (t) =>
+        t.jenis === "Iuran" &&
+        name("KK", t.kkId).toLowerCase().includes(search.toLowerCase()),
+    )
+      .slice()
+      .reverse();
+    body = tableHTML(
+      ["Tanggal", "Keluarga", "Bulan", "Jumlah", "Status", ""],
+      tx.map((t) => [
+        dateLabel(t.tanggal),
+        esc(name("KK", t.kkId)),
+        t.bulan.map(monthLabel).map(esc).join(", "),
+        money(t.jumlah),
+        badge(t.status),
+        button("Lihat", "detail", t.id, "Transaksi", "small"),
+      ]),
+    );
+  }
+  return (
+    '<div class="sub-tabs"><button type="button" data-action="dues-tab" data-id="tagihan" class="' +
+    (tab === "tagihan" ? "active" : "") +
+    '">Tagihan</button><button type="button" data-action="dues-tab" data-id="riwayat" class="' +
+    (tab === "riwayat" ? "active" : "") +
+    '">Riwayat pembayaran</button></div><div class="toolbar"><input id="dues-search" type="search" aria-label="Cari iuran keluarga" placeholder="Cari keluarga atau jenis iuran…" value="' +
+    esc(search) +
+    '">' +
+    (tab === "tagihan"
+      ? '<select id="dues-status" aria-label="Status iuran"><option value="">Semua status</option>' +
+        ["Belum lunas", "Lunas"]
+          .map(
+            (v) =>
+              "<option " +
+              (status === v ? "selected" : "") +
+              ">" +
+              v +
+              "</option>",
+          )
+          .join("") +
+        "</select>"
+      : "") +
+    (allowed(RTCore.finance)
+      ? button("Catat pembayaran", "pay", "", "", "primary")
+      : "") +
+    '</div><div class="dues-list">' +
+    body +
+    '</div><p class="muted-caption">Pembayaran tunai atau transfer dicatat pengurus setelah dana diterima. Saldo dan status diperbarui setelah pencatatan berhasil.</p>'
+  );
+}
+function bindIuran() {
+  const draw = () => {
+    const f = document.activeElement?.id,
+      pos = $("dues-search")?.selectionStart;
+    $("page").innerHTML = pageTabs() + iuran();
+    bindIuran();
+    if (f === "dues-search") {
+      $("dues-search").focus();
+      try {
+        $("dues-search").setSelectionRange(pos, pos);
+      } catch {}
+    }
+  };
+  $("dues-search").oninput = (e) => {
+    pageMemory.iuran = { ...(pageMemory.iuran || {}), search: e.target.value };
+    draw();
+  };
+  if ($("dues-status"))
+    $("dues-status").onchange = (e) => {
+      pageMemory.iuran = {
+        ...(pageMemory.iuran || {}),
+        status: e.target.value,
+      };
+      draw();
+    };
+}
+function filterOptions() {
+  return (
+    {
+      Surat: ["Diajukan", "Perbaikan", "Terbit", "Ditolak", "Dicabut"],
+      Laporan: ["Aktif", "Masuk", "Diproses", "Selesai"],
+      Info: ["Pengumuman", "Agenda", "Tata tertib", "Struktur pengurus"],
+      Transaksi: ["Pemasukan", "Pengeluaran", "Iuran", "Batal"],
+      Pinjaman: ["Dipinjam", "Dikembalikan"],
+      Akun: ["Aktif", "Nonaktif"],
+      KK: ["Aktif", "Nonaktif"],
+      Warga: ["Aktif", "Nonaktif"],
+      Aset: ["Aktif", "Nonaktif"],
+    }[route] || []
+  );
+}
 function listPage() {
+  const opts = filterOptions(),
+    mem = pageMemory[route] || {};
   $("page").innerHTML =
+    pageTabs() +
     '<div class="toolbar"><input id="search" type="search" aria-label="Cari data" placeholder="Cari nama atau isi data…" value="' +
     esc(filter) +
-    '"><small id="count"></small></div><div id="table"></div>';
+    '">' +
+    (opts.length
+      ? '<select id="status-filter" aria-label="Filter ' +
+        (route === "Info" ? "kategori" : "status") +
+        '"><option value="">Semua ' +
+        (route === "Info" ? "kategori" : "status") +
+        "</option>" +
+        opts
+          .map(
+            (o) =>
+              "<option " +
+              (mem.status === o ? "selected" : "") +
+              ">" +
+              o +
+              "</option>",
+          )
+          .join("") +
+        "</select>"
+      : "") +
+    (["Transaksi", "Ronda", "Tamu", "audit"].includes(route)
+      ? '<input type="month" id="month-filter" aria-label="Filter bulan" value="' +
+        esc(mem.month || "") +
+        '">'
+      : "") +
+    '<small id="count"></small></div><div id="table"></div>';
   updateTable();
   $("search").oninput = (e) => {
     filter = e.target.value;
+    pageMemory[route] = { ...(pageMemory[route] || {}), filter };
     updateTable();
   };
+  if ($("status-filter"))
+    $("status-filter").onchange = (e) => {
+      pageMemory[route] = {
+        ...(pageMemory[route] || {}),
+        status: e.target.value,
+      };
+      updateTable();
+    };
+  if ($("month-filter"))
+    $("month-filter").onchange = (e) => {
+      pageMemory[route] = {
+        ...(pageMemory[route] || {}),
+        month: e.target.value,
+      };
+      updateTable();
+    };
 }
 function updateTable() {
-  const rows = (state[route] || [])
-    .filter((r) =>
-      JSON.stringify(r).toLowerCase().includes(filter.toLowerCase()),
-    )
-    .slice();
+  const mem = pageMemory[route] || {},
+    selected = mem.status || "",
+    rows = (state[route] || [])
+      .filter((r) => {
+        const query = [
+          ...Object.values(r).filter((v) => typeof v === "string"),
+          r.kkId ? name("KK", r.kkId) : "",
+          r.wargaId ? name("Warga", r.wargaId) : "",
+        ]
+          .join(" ")
+          .toLowerCase();
+        const statusMatch =
+          !selected ||
+          (route === "Info"
+            ? r.jenis === selected
+            : route === "Laporan" && selected === "Aktif"
+              ? r.status !== "Selesai"
+              : route === "Transaksi"
+                ? r.jenis === selected || r.status === selected
+                : r.status === selected);
+        return (
+          query.includes(filter.toLowerCase()) &&
+          statusMatch &&
+          (!mem.month ||
+            String(r.tanggal || r.waktu || "").startsWith(mem.month))
+        );
+      })
+      .slice();
   if (route !== "audit") rows.reverse();
+  if (route === "Ronda")
+    rows.sort((a, b) => a.tanggal.localeCompare(b.tanggal));
   $("count").textContent = rows.length + " catatan";
-  $("table").innerHTML = tableHTML(
-    [...columns[route].map((c) => c[1]), ""],
-    rows.map((r) => [
-      ...columns[route].map(([k]) => cell(k, r[k])),
-      route === "audit" ? "" : button("Lihat", "detail", r.id, route, "small"),
-    ]),
+  if (["Surat", "Laporan", "Info", "Aset", "Ronda"].includes(route))
+    $("table").innerHTML =
+      '<div class="record-list">' +
+      rows.map((r) => recordCard(route, r)).join("") +
+      "</div>" +
+      (rows.length
+        ? ""
+        : '<div class="empty"><h2>Belum ada catatan</h2><p>' +
+          (filter || selected
+            ? "Coba kata pencarian atau filter lain."
+            : canCreate(route)
+              ? "Gunakan tombol di atas untuk membuat catatan pertama."
+              : "Catatan akan tampil setelah tersedia.") +
+          "</p></div>");
+  else
+    $("table").innerHTML = tableHTML(
+      [...columns[route].map((c) => c[1]), ""],
+      rows.map((r) => [
+        ...columns[route].map(([k]) => cell(k, r[k])),
+        route === "audit"
+          ? ""
+          : button("Lihat", "detail", r.id, route, "small"),
+      ]),
+    );
+}
+function recordCard(table, r) {
+  let title = "",
+    sub = "",
+    meta = "",
+    body = "";
+  if (table === "Surat") {
+    title = r.jenis;
+    sub =
+      state.me.role === "warga"
+        ? r.nomor || "Menunggu penerbitan"
+        : name("Warga", r.wargaId);
+    meta = badge(r.status);
+    body =
+      "<p>" +
+      esc(r.keperluan) +
+      "</p>" +
+      (r.catatan ? '<p class="notice">' + esc(r.catatan) + "</p>" : "");
+  }
+  if (table === "Laporan") {
+    title = r.judul;
+    sub = dateLabel(r.updatedAt);
+    meta = badge(r.status);
+    body =
+      "<p>" +
+      esc(r.isi).slice(0, 220) +
+      "</p>" +
+      (r.tanggapan
+        ? '<div class="reply-preview"><small>Tanggapan pengurus</small><p>' +
+          esc(r.tanggapan).slice(0, 220) +
+          "</p></div>"
+        : "");
+  }
+  if (table === "Info") {
+    title = r.judul;
+    sub = r.jenis + " · " + dateLabel(r.tanggal);
+    meta = state.me.role === "warga" ? "" : badge(r.status);
+    body = "<p>" + esc(r.isi).slice(0, 250) + "</p>";
+  }
+  if (table === "Aset") {
+    title = r.nama;
+    sub = r.kondisi;
+    const lent = state.Pinjaman.filter(
+      (p) => p.asetId === r.id && p.status === "Dipinjam",
+    ).reduce((a, p) => a + Number(p.jumlah), 0);
+    meta = badge(r.status);
+    body =
+      "<p>" +
+      r.jumlah +
+      ' unit inventaris</p><p class="muted">' +
+      (state.me.role === "warga"
+        ? "Ketersediaan peminjaman dikonfirmasi pengurus."
+        : Number(r.jumlah) - lent + " unit tersedia · " + lent + " dipinjam") +
+      "</p>";
+  }
+  if (table === "Ronda") {
+    title = r.regu;
+    sub = dateLabel(r.tanggal);
+    meta = r.tanggal === today() ? badge("Hari ini") : "";
+    body = "<p>" + esc(r.petugas) + "</p><small>" + esc(r.catatan) + "</small>";
+  }
+  return (
+    '<article class="record-card"><div class="record-header"><div><small>' +
+    esc(sub) +
+    "</small><h2>" +
+    esc(title) +
+    "</h2></div>" +
+    meta +
+    "</div>" +
+    body +
+    '<div class="record-footer">' +
+    button(
+      table === "Info" ? "Baca selengkapnya" : "Lihat detail",
+      "detail",
+      r.id,
+      table,
+      "small",
+    ) +
+    "</div></article>"
   );
 }
+
 const activeStatus = ["Aktif", "Nonaktif"];
 function optionsFor(table) {
   return state[table].map((x) => [
@@ -1134,7 +1765,23 @@ function fieldHTML([key, label, type, required], value) {
 function formHTML(fields, record = {}) {
   return (
     '<form id="edit-form"><div class="form-grid">' +
-    fields.map((f) => fieldHTML(f, record[f[0]] ?? "")).join("") +
+    fields
+      .map((f, i) => {
+        const long = fields.some((x) => x[0] === "tanggalLahir");
+        const section = long
+          ? {
+              nama: "Identitas warga",
+              kkId: "Keluarga & identitas",
+              tempatLahir: "Kelahiran",
+              statusPerkawinan: "Informasi tambahan",
+            }[f[0]]
+          : null;
+        return (
+          (section ? '<h3 class="form-section">' + section + "</h3>" : "") +
+          fieldHTML(f, record[f[0]] ?? "")
+        );
+      })
+      .join("") +
     '</div><p id="form-error" class="notice error" hidden role="alert"></p><div class="actions"><button class="primary" type="submit">Simpan</button>' +
     button("Batal", "close") +
     "</div></form>"
@@ -1183,9 +1830,14 @@ function bindForm(table, record, fields, transform) {
   let requestId = crypto.randomUUID(),
     lastPayload = "",
     uploaded = {};
+  watchForm(form);
   form.onsubmit = async (event) => {
     event.preventDefault();
     const submit = form.querySelector("[type=submit]");
+    if (savingForm) return;
+    savingForm = true;
+    const label = submit.textContent;
+    submit.textContent = "Menyimpan…";
     submit.disabled = true;
     $("form-error").hidden = true;
     try {
@@ -1215,14 +1867,20 @@ function bindForm(table, record, fields, transform) {
         data,
         requestId,
       });
-      $("dialog").close();
-      await refresh();
+      formDirty = false;
+      savingForm = false;
+      closePanel(true);
       toast("Data berhasil disimpan.");
+      await refresh();
     } catch (error) {
-      $("form-error").textContent = error.message;
-      $("form-error").hidden = false;
+      if ($("form-error")) {
+        $("form-error").textContent = error.message;
+        $("form-error").hidden = false;
+      } else toast(error.message);
     } finally {
+      savingForm = false;
       submit.disabled = false;
+      submit.textContent = label;
     }
   };
 }
@@ -1362,6 +2020,56 @@ function details(table, id) {
       "\n" +
       esc(r.snapshot?.alamat) +
       "</p>";
+  if (table === "KK")
+    body +=
+      '<section class="family-members"><h3>Anggota keluarga</h3>' +
+      state.Warga.filter((w) => w.kkId === r.id)
+        .map(
+          (w) =>
+            '<div class="row"><div><strong>' +
+            esc(w.nama) +
+            "</strong><small>" +
+            esc(w.hubungan) +
+            "</small></div>" +
+            button("Lihat", "detail", w.id, "Warga", "small") +
+            "</div>",
+        )
+        .join("") +
+      "</section>";
+  if (table === "Surat")
+    body =
+      '<div class="letter-status">' +
+      badge(r.status) +
+      "<p>" +
+      esc(
+        {
+          Diajukan: "Pengajuan diterima dan menunggu pemeriksaan pengurus.",
+          Perbaikan:
+            "Perbaiki pengajuan sesuai catatan pengurus, lalu kirim kembali.",
+          Terbit: "Surat sudah diterbitkan. Dokumen PDF tersedia di bawah.",
+          Ditolak: "Pengajuan ditolak. Periksa catatan pengurus.",
+          Dicabut: "Surat ini telah dicabut dan tidak lagi berlaku.",
+        }[r.status] || "",
+      ) +
+      "</p></div>" +
+      body;
+  if (table === "Laporan")
+    body =
+      '<div class="status-steps">' +
+      ["Masuk", "Diproses", "Selesai"]
+        .map(
+          (x, i) =>
+            '<span class="' +
+            (i <= ["Masuk", "Diproses", "Selesai"].indexOf(r.status)
+              ? "done"
+              : "") +
+            '">' +
+            x +
+            "</span>",
+        )
+        .join("") +
+      "</div>" +
+      body;
   const actions = [];
   if (
     canCreate(table) &&
@@ -1491,17 +2199,31 @@ async function run(fn) {
 }
 function login(message = "") {
   $("app").innerHTML =
-    '<main class="card login"><a class="brand" href="/"><img src="icons/icon-192.png" alt="" class="login-logo">RT Manager<span>ADMINISTRASI LINGKUNGAN</span></a><h1>Selamat datang</h1><p class="muted">Masuk untuk mengurus kebutuhan lingkungan dan keluarga.</p><form id="login-form"><div class="field"><label for="email">Email terdaftar</label><input id="email" name="email" type="email" required autocomplete="email" value="' +
+    '<main class="card login"><a class="brand" href="/"><img src="icons/icon-192.png" alt="" class="login-logo">RT Manager<span>LINGKUNGAN LEBIH DEKAT</span></a><h1>Selamat datang.</h1><p class="muted">Urus kebutuhan keluarga dan lingkungan dari satu tempat.</p><div id="google-box" class="google-box"></div><p id="google-message" role="status"></p><details class="email-login" open><summary>Masuk dengan kode email</summary><form id="login-form"><div class="field"><label for="email">Email terdaftar</label><input id="email" name="email" type="email" required autocomplete="email" value="' +
     esc(new URLSearchParams(location.search).get("email") || "") +
-    '"></div><div class="field"><label for="code">Kode masuk dari email</label><input id="code" name="code" autocomplete="one-time-code" maxlength="8" placeholder="8 karakter"></div><button class="primary" name="mode" value="send">Kirim kode masuk</button><button name="mode" value="verify">Masuk</button><p id="login-message" class="notice" ' +
+    '"></div><div class="field"><label for="code">Kode masuk dari email</label><input id="code" name="code" autocomplete="one-time-code" maxlength="8" placeholder="8 karakter"></div><div class="actions"><button type="submit" name="mode" value="send">Kirim kode</button><button class="primary" type="submit" name="mode" value="verify">Masuk</button></div><p id="login-message" class="notice" role="status" ' +
     (message ? "" : "hidden") +
     ">" +
     esc(message) +
-    '</p></form><p class="muted-caption">Belum mendapat akses? Minta undangan dari pengurus RT.</p><a class="button demo-entry" href="?demo=1">Coba dengan data contoh</a><button type="button" class="install-login" data-action="install">Pasang ke layar utama</button></main>';
+    '</p></form></details><p class="muted-caption">Gunakan akun yang sudah diundang pengurus RT.</p><a class="button demo-entry" href="?demo=1">Coba dengan data contoh</a><button type="button" class="install-login" data-action="install">Pasang ke layar utama</button></main>';
+  RTGoogle.mount($("google-box"), {
+    api,
+    onSuccess: async () => {
+      route = "dashboard";
+      await refresh();
+    },
+  });
   $("login-form").onsubmit = async (e) => {
     e.preventDefault();
-    const mode = e.submitter.value,
+    const mode = e.submitter?.value || "verify",
       form = e.target;
+    if (mode === "verify" && !$("code").value.trim()) {
+      $("code").focus();
+      $("login-message").hidden = false;
+      $("login-message").textContent =
+        "Masukkan kode dari email terlebih dahulu.";
+      return;
+    }
     for (const b of form.querySelectorAll("button")) b.disabled = true;
     try {
       const result = await api({
@@ -1513,10 +2235,15 @@ function login(message = "") {
         $("login-message").hidden = false;
         $("login-message").textContent = result.message;
         $("code").focus();
-      } else await refresh();
+      } else {
+        route = "dashboard";
+        await refresh();
+      }
     } catch (error) {
-      $("login-message").hidden = false;
-      $("login-message").textContent = error.message;
+      if ($("login-message")) {
+        $("login-message").hidden = false;
+        $("login-message").textContent = error.message;
+      }
     } finally {
       for (const b of form.querySelectorAll("button")) b.disabled = false;
     }
@@ -1551,19 +2278,60 @@ document.addEventListener("click", (e) => {
   if (!target) return;
   const { action, id, table } = target.dataset;
   run(async () => {
-    if (action === "nav") navigate(id);
-    if (action === "back") navigate("dashboard");
+    if (action === "nav") await navigate(id);
+    if (action === "retry") await loadPage();
+    if (action === "queue") {
+      pageMemory[id] = { ...(pageMemory[id] || {}), status: table };
+      await navigate(id);
+    }
+    if (action === "dues-tab") {
+      pageMemory.iuran = { ...(pageMemory.iuran || {}), tab: id };
+      renderPage();
+    }
+    if (action === "google-link") {
+      dialog(
+        "Hubungkan akun Google",
+        "<p>Gunakan akun Google dengan email " +
+          esc(state.me.email) +
+          '.</p><div id="google-link-box"></div><p id="google-message" role="status"></p>',
+      );
+      await RTGoogle.mount($("google-link-box"), {
+        api,
+        link: true,
+        onSuccess: async () => {
+          closePanel(true);
+          await refresh();
+          toast("Akun Google terhubung.");
+        },
+      });
+    }
+    if (action === "back")
+      await navigate(
+        navParent(route) !== route ? navParent(route) : "dashboard",
+      );
     if (action === "install") await RTPWA.install();
     if (action === "menu")
       document.querySelector(".shell").classList.toggle("menu-open");
-    if (action === "close") $("dialog").close();
+    if (action === "close") closePanel();
     if (action === "refresh") {
+      if (formDirty && !confirm("Perubahan belum disimpan. Muat ulang data?"))
+        return;
+      formDirty = false;
       await refresh();
       toast("Data diperbarui.");
     }
-    if (action === "create" || action === "edit") edit(table, id);
-    if (action === "detail") details(table, id);
-    if (action === "pay") payment(id, table);
+    if (action === "create" || action === "edit") {
+      await ensureGroup(routeGroups[table]);
+      edit(table, id);
+    }
+    if (action === "detail") {
+      await ensureGroup(routeGroups[table]);
+      details(table, id);
+    }
+    if (action === "pay") {
+      await ensureGroup("money");
+      payment(id, table);
+    }
     if (
       [
         "cancel",
@@ -1580,6 +2348,8 @@ document.addEventListener("click", (e) => {
     if (action === "pdf") {
       target.disabled = true;
       try {
+        await loadScript("qr.js");
+        await loadScript("documents.js");
         await RTDocuments.pdf(
           state.Surat.find((x) => x.id === id),
           api,
@@ -1589,20 +2359,25 @@ document.addEventListener("click", (e) => {
         target.disabled = false;
       }
     }
-    if (action === "export") RTDocuments.excel(state[table], table);
+    if (action === "export") {
+      await ensureGroup(routeGroups[table]);
+      await loadScript("documents.js");
+      RTDocuments.excel(state[table], table);
+    }
     if (action === "invite") {
       const result = await api({ action: "invite.link", id });
       dialog(
         "Undangan akun",
         "<p>Kirim tautan ini kepada " +
           esc(result.email) +
-          '. Akun baru perlu diaktifkan dalam 7 hari melalui kode yang dikirim ke email tersebut.</p><label for="invite-url">Tautan undangan</label><input id="invite-url" readonly value="' +
+          '. Akun baru perlu diaktifkan dalam 7 hari melalui Google atau kode yang dikirim ke email tersebut.</p><label for="invite-url">Tautan undangan</label><input id="invite-url" readonly value="' +
           esc(result.url) +
           '"><p class="muted">Klik kolom lalu salin tautannya.</p>',
       );
       $("invite-url").select();
     }
     if (action === "logout") {
+      RTGoogle.logout();
       await api({ action: "logout" });
       location.href = "/";
     }
@@ -1615,18 +2390,58 @@ document.addEventListener("click", (e) => {
     }
   });
 });
+function watchForm(form) {
+  form.addEventListener("input", (e) => {
+    formDirty = true;
+    e.target.removeAttribute("aria-invalid");
+    e.target.parentElement?.querySelector(".field-error")?.remove();
+  });
+  form.addEventListener("change", () => {
+    formDirty = true;
+  });
+  form.addEventListener(
+    "invalid",
+    (e) => {
+      e.target.setAttribute("aria-invalid", "true");
+      if (!e.target.parentElement.querySelector(".field-error")) {
+        const hint = document.createElement("small");
+        hint.className = "field-error";
+        hint.textContent = e.target.validationMessage;
+        e.target.parentElement.append(hint);
+      }
+    },
+    true,
+  );
+}
+$("dialog").addEventListener("cancel", (e) => {
+  e.preventDefault();
+  closePanel();
+});
+window.addEventListener("beforeunload", (e) => {
+  if (formDirty || savingForm) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+});
 window.addEventListener("popstate", () => {
   if (!state) return;
-  if ($("dialog").open) {
-    $("dialog").close();
+  if ($("dialog").open && !closePanel()) {
+    history.pushState({}, "", "#" + route);
+    return;
   }
-  navigate(location.hash.slice(1) || "dashboard", false);
+  run(() => navigate(location.hash.slice(1) || "dashboard", false));
 });
 (async () => {
   if (new URLSearchParams(location.search).has("verify")) return verify();
   try {
     await refresh();
   } catch (error) {
-    login(demo || !navigator.onLine ? error.message : "");
+    if (error.status === 401) login();
+    else if (demo) login(error.message);
+    else
+      $("app").innerHTML =
+        '<main class="card login"><img class="app-logo" src="icons/icon-192.png" alt=""><h1>Belum tersambung</h1><p>' +
+        esc(error.message) +
+        '</p><a class="button primary" href="/">Coba lagi</a><a class="button" href="?demo=1">Buka data contoh</a></main>';
   }
 })();

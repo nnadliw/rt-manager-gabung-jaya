@@ -128,6 +128,7 @@ var RTCore = (() => {
       status: u.status,
       version: u.version,
       inviteExpires: u.inviteExpires,
+      googleLinked: !!u.googleSub,
     };
   }
   function balances(s) {
@@ -601,7 +602,9 @@ var RTCore = (() => {
           sessionHash: "",
           otpHash: "",
           inviteExpires: new Date(Date.parse(now) + 7 * 86400000).toISOString(),
-          activated: old?.activated || false,
+          googleSub: old?.email === email ? old.googleSub || "" : "",
+          googleNonces: old?.email === email ? old.googleNonces || [] : [],
+          activated: old?.email === email ? old.activated || false : false,
         };
         break;
     }

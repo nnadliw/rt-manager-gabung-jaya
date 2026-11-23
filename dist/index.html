@@ -20,11 +20,10 @@
     <title>RT Manager</title>
     <link rel="stylesheet" href="app.css" />
     <link rel="stylesheet" href="mobile.css" />
+    <link rel="stylesheet" href="experience.css" />
     <script src="core.js" defer></script>
-    <script src="qr.js" defer></script>
-    <script src="demo.js" defer></script>
-    <script src="documents.js" defer></script>
     <script src="pwa.js" defer></script>
+    <script src="google-login.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -35,7 +34,7 @@
       hidden
     ></div>
     <div id="pwa-update" class="pwa-update" role="status" hidden></div>
-    <div id="app"><p class="loading">Membuka RT Manager…</p></div>
+    <div id="app"><div class="brand-splash" role="status"><img src="icons/icon-192.png" alt=""><strong>RT Manager</strong><p>Menyiapkan ruang lingkungan Anda…</p></div></div>
     <dialog id="dialog" aria-labelledby="dialog-title">
       <div id="dialog-body"></div>
     </dialog>

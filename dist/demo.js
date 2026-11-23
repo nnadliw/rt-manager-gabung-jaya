@@ -175,9 +175,19 @@ const RTDemo = (() => {
   }
   async function api(input) {
     const db = read(),
-      u = db.s.Akun.find((x) => x.id === role),
+      u = ["ketua", "sekretaris"].includes(role)
+        ? {
+            ...db.s.Akun.find((x) => x.id === "admin"),
+            role,
+            nama: role === "ketua" ? "Ketua RT" : "Sekretaris RT",
+          }
+        : db.s.Akun.find((x) => x.id === role),
       now = new Date().toISOString();
     let result;
+    if (input.action === "boot") return RTViews.meta(db.s, u);
+    if (input.action === "module")
+      return RTViews.project(db.s, u, input.group, db.audit, now);
+
     if (input.action === "snapshot") {
       result = RTCore.scope(db.s, u);
       result.audit = u.role === "admin" ? db.audit : [];
