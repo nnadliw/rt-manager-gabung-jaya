@@ -35,11 +35,12 @@ const dateLabel = (d) =>
     : "—";
 const demo = new URLSearchParams(location.search).get("demo") === "1";
 let state,
-  route = "dashboard",
+  route = location.hash.slice(1) || "dashboard",
   filter = "",
   toastTimer;
 const titles = {
   dashboard: "Beranda",
+  more: "Lainnya",
   KK: "Kartu keluarga",
   Warga: "Data warga",
   iuran: "Iuran keluarga",
@@ -118,6 +119,10 @@ function name(table, id) {
 }
 async function api(input) {
   if (demo) return RTDemo.api(input);
+  if (!navigator.onLine)
+    throw new Error(
+      "Koneksi terputus. Sambungkan internet lalu coba lagi. Isian Anda tetap tersedia.",
+    );
   const res = await fetch("/api/rt", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -196,10 +201,141 @@ function canCreate(table) {
   if (table === "Akun") return state.me.role === "admin";
   return ["Surat", "Laporan"].includes(table) && state.me.role !== "bendahara";
 }
+const iconPaths = {
+  home: '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z"/>',
+  wallet:
+    '<rect x="3" y="5" width="18" height="15" rx="3"/><path d="M3 9h18m-5 4h5m-4 3h.01M7 5V3h10"/>',
+  letter:
+    '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8 13h8m-8 4h5"/>',
+  people:
+    '<circle cx="9" cy="8" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3m1-16a3 3 0 0 1 0 6m2 4a5 5 0 0 1 3 4v2"/>',
+  news: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 11h8m-8 4h4m3 0h1m-8 3h8"/>',
+  chat: '<path d="M21 11a8 8 0 0 1-8 8H7l-4 3V7a4 4 0 0 1 4-4h6a8 8 0 0 1 8 8Z"/><path d="M7 8h9m-9 4h6"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',
+  refresh: '<path d="M20 7a9 9 0 1 0 1 8M20 3v5h-5"/>',
+  chevron: '<path d="m9 5 7 7-7 7"/>',
+  back: '<path d="m14 5-7 7 7 7"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  install: '<path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/>',
+  shield:
+    '<path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6Z"/><path d="m8 12 3 3 5-6"/>',
+  calendar:
+    '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v5m10-5v5M3 11h18m-14 4h3m4 0h3"/>',
+  box: '<path d="m12 3 9 5-9 5-9-5Z M3 8v10l9 5 9-5V8M12 13v10m-5-18 10 5"/>',
+  settings:
+    '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/>',
+  logout: '<path d="M9 4H4v16h5m5-13 5 5-5 5M8 12h11"/>',
+};
+function icon(name) {
+  return (
+    '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    (iconPaths[name] || iconPaths.grid) +
+    "</svg>"
+  );
+}
+function routeIcon(value) {
+  return (
+    {
+      dashboard: "home",
+      KK: "people",
+      Warga: "people",
+      iuran: "wallet",
+      Transaksi: "wallet",
+      Dompet: "wallet",
+      Tarif: "wallet",
+      Surat: "letter",
+      Info: "news",
+      Laporan: "chat",
+      Aset: "box",
+      Pinjaman: "box",
+      Ronda: "shield",
+      Tamu: "people",
+      Akun: "people",
+      Pengaturan: "settings",
+      audit: "calendar",
+    }[value] || "grid"
+  );
+}
+function primaryRoutes() {
+  return state.me.role === "bendahara"
+    ? ["dashboard", "iuran", "Transaksi", "Info"]
+    : ["dashboard", "iuran", "Surat", "Info"];
+}
+function navButton(value, compact = false) {
+  const label =
+    {
+      dashboard: "Beranda",
+      iuran: "Iuran",
+      Surat: "Surat",
+      Info: "Info RT",
+      Transaksi: "Kas",
+    }[value] || titles[value];
+  return (
+    '<button type="button" data-action="nav" data-id="' +
+    value +
+    '" class="' +
+    (route === value ? "active" : "") +
+    '"' +
+    (route === value ? ' aria-current="page"' : "") +
+    ">" +
+    icon(routeIcon(value)) +
+    "<span>" +
+    esc(compact ? label : titles[value]) +
+    "</span></button>"
+  );
+}
+function navigate(value, push = true) {
+  if (value !== "more" && !navItems().includes(value)) value = "dashboard";
+  if ($("dialog").open) $("dialog").close();
+  route = value;
+  filter = "";
+  if (push) history.pushState({ rtRoute: value }, "", "#" + value);
+  render();
+  window.scrollTo(0, 0);
+}
+function morePage() {
+  return (
+    '<div class="profile-card"><span class="profile-avatar">' +
+    esc(state.me.nama.charAt(0)) +
+    "</span><div><strong>" +
+    esc(state.me.nama) +
+    "</strong><small>" +
+    esc(state.me.email) +
+    '</small><span class="role-label">' +
+    esc(state.me.role) +
+    '</span></div></div><section class="menu-section"><h2>Layanan & administrasi</h2><div class="service-menu">' +
+    navItems()
+      .filter((r) => r !== "dashboard")
+      .map(
+        (r) =>
+          '<button type="button" data-action="nav" data-id="' +
+          r +
+          '">' +
+          icon(routeIcon(r)) +
+          "<span>" +
+          titles[r] +
+          "</span>" +
+          icon("chevron") +
+          "</button>",
+      )
+      .join("") +
+    '</div></section><section class="menu-section"><h2>Aplikasi</h2><div class="service-menu"><button type="button" data-action="install">' +
+    icon("install") +
+    "<span>Pasang ke layar utama</span>" +
+    icon("chevron") +
+    '</button><button type="button" data-action="refresh">' +
+    icon("refresh") +
+    "<span>Perbarui data</span>" +
+    icon("chevron") +
+    '</button><button type="button" data-action="logout" class="danger">' +
+    icon("logout") +
+    '<span>Keluar dari akun</span></button></div><p class="app-version">RT Manager · versi 1.1</p></section>'
+  );
+}
 function render() {
-  if (!navItems().includes(route)) route = "dashboard";
+  if (route !== "more" && !navItems().includes(route)) route = "dashboard";
   const banner = demo
-    ? '<div class="demo-banner"><strong>Data contoh · tersimpan di browser ini</strong><select id="demo-role" aria-label="Peran demo">' +
+    ? '<div class="demo-banner"><strong>Mode contoh</strong><select id="demo-role" aria-label="Peran demo">' +
       ["admin", "bendahara", "warga"]
         .map(
           (r) =>
@@ -211,42 +347,51 @@ function render() {
         )
         .join("") +
       "</select>" +
-      button("Ulangi data contoh", "reset") +
+      button("Ulangi", "reset") +
       "</div>"
     : "";
+  const greeting = state.me.role === "warga" ? "Ruang warga" : "Ruang pengurus";
+  const title = route === "more" ? "Semua layanan" : titles[route];
+  const heading =
+    route === "dashboard"
+      ? '<div class="welcome"><small>' +
+        greeting +
+        "</small><h1>Halo, " +
+        esc(state.me.nama.split(" ")[0]) +
+        "</h1><p>" +
+        esc(state.Pengaturan[0]?.nama || "RT Manager") +
+        "</p></div>"
+      : "<div><h1>" +
+        title +
+        '</h1><p class="muted">' +
+        (descriptions[route] || "") +
+        "</p></div>";
   $("app").innerHTML =
     banner +
     '<div class="shell"><aside class="sidebar"><a class="brand" href="' +
     (demo ? "?demo=1" : "/") +
-    '">RT Manager<span>BUATWEB.BIZ.ID</span></a><nav>' +
+    '"><img src="icons/icon-192.png" alt="">RT Manager</a><p class="sidebar-label">' +
+    esc(state.Pengaturan[0]?.nama || "Administrasi RT") +
+    '</p><nav aria-label="Navigasi utama">' +
     navItems()
-      .map(
-        (r) =>
-          '<button data-action="nav" data-id="' +
-          r +
-          '" class="' +
-          (route === r ? "active" : "") +
-          '">' +
-          titles[r] +
-          "</button>",
-      )
+      .map((r) => navButton(r))
       .join("") +
-    '</nav><p class="muted-caption">' +
-    esc(state.Pengaturan[0]?.nama || "RT Manager") +
-    '</p></aside><div class="workspace"><header class="topbar"><div class="actions">' +
-    button("Menu", "menu", "", "", "mobile-menu") +
-    '<div class="user"><strong>' +
-    esc(state.me.nama) +
-    "</strong><small>" +
-    esc(state.me.role) +
-    '</small></div></div><div class="actions">' +
-    button("Muat ulang", "refresh") +
-    button("Keluar", "logout") +
-    '</div></header><main class="content"><div class="pagehead"><div><h1>' +
-    titles[route] +
-    '</h1><p class="muted">' +
-    (descriptions[route] || "Kelola " + titles[route].toLowerCase() + ".") +
-    '</p></div><div class="actions">' +
+    navButton("more") +
+    '</nav></aside><div class="workspace"><header class="topbar"><div class="app-bar-title">' +
+    (route === "dashboard"
+      ? '<img src="icons/icon-192.png" alt="" class="app-logo"><span>RT Manager</span>'
+      : '<button type="button" class="icon-button" data-action="back" aria-label="Kembali ke beranda">' +
+        icon("back") +
+        "</button><span>" +
+        title +
+        "</span>") +
+    '</div><div class="actions"><button type="button" class="icon-button" data-action="refresh" aria-label="Muat ulang data">' +
+    icon("refresh") +
+    '</button><button type="button" data-action="nav" data-id="more" class="avatar-button" aria-label="Akun dan layanan">' +
+    esc(state.me.nama.charAt(0)) +
+    '</button></div></header><main class="content" id="main-content"><div class="pagehead">' +
+    heading +
+    '<div class="actions">' +
     (canCreate(route)
       ? button(
           route === "Surat"
@@ -257,24 +402,35 @@ function render() {
           "create",
           "",
           route,
-          "primary",
+          "primary page-action",
         )
       : "") +
-    (route === "Warga" ? button("Ekspor Excel", "export", "", "Warga") : "") +
-    (route === "Transaksi"
-      ? button("Ekspor Excel", "export", "", "Transaksi")
+    (["Warga", "Transaksi"].includes(route)
+      ? button("Ekspor Excel", "export", "", route, "export-button")
       : "") +
-    '</div></div><div id="page"></div></main></div></div>';
+    '</div></div><div id="page"></div></main><nav class="bottom-nav" aria-label="Navigasi bawah">' +
+    primaryRoutes()
+      .map((r) => navButton(r, true))
+      .join("") +
+    '<button type="button" data-action="nav" data-id="more" class="' +
+    (!primaryRoutes().includes(route) ? "active" : "") +
+    '"' +
+    (route === "more" ? ' aria-current="page"' : "") +
+    ">" +
+    icon("grid") +
+    "<span>Lainnya</span></button></nav></div></div>";
   renderPage();
   if (demo)
     $("demo-role").onchange = async (e) => {
       RTDemo.setRole(e.target.value);
       route = "dashboard";
+      history.replaceState({ rtRoute: route }, "", "#dashboard");
       await run(refresh);
     };
 }
 function renderPage() {
-  if (route === "dashboard") $("page").innerHTML = dashboard();
+  if (route === "more") $("page").innerHTML = morePage();
+  else if (route === "dashboard") $("page").innerHTML = dashboard();
   else if (route === "iuran") $("page").innerHTML = iuran();
   else if (route === "Pengaturan") settingsPage();
   else if (route === "Info" && state.me.role === "warga")
@@ -359,14 +515,65 @@ function dashboard() {
     ],
     ["Lansia (60+ tahun)", residents.filter((w) => age(w) >= 60).length],
   ];
+  const quick = isResident
+    ? [
+        ["Surat", "letter", "Ajukan surat", "create"],
+        ["iuran", "wallet", "Cek iuran", "nav"],
+        ["Laporan", "chat", "Lapor warga", "create"],
+        ["Ronda", "shield", "Jadwal ronda", "nav"],
+      ]
+    : [
+        [
+          "iuran",
+          "wallet",
+          allowed(RTCore.finance) ? "Catat iuran" : "Cek iuran",
+          allowed(RTCore.finance) ? "pay" : "nav",
+        ],
+        ["Warga", "people", "Data warga", "nav"],
+        ["Surat", "letter", "Urus surat", "nav"],
+        ["Laporan", "chat", "Laporan", "nav"],
+      ];
+  const quickAllowed = quick.filter(([r]) => navItems().includes(r));
   return (
-    '<div class="cards">' +
-    cards
+    '<section class="balance-card"><div class="balance-label">' +
+    icon("wallet") +
+    '<span>Saldo kas lingkungan</span><span class="balance-period">' +
+    esc(monthLabel(period)) +
+    '</span></div><div class="balance-amount">' +
+    money(balance) +
+    '</div><div class="balance-foot"><span>' +
+    state.kas.length +
+    " dompet kas</span>" +
+    button(
+      isResident ? "Lihat iuran" : "Lihat transaksi",
+      "nav",
+      isResident ? "iuran" : "Transaksi",
+      "",
+      "balance-link",
+    ) +
+    '</div></section><div class="quick-actions">' +
+    quickAllowed
       .map(
-        ([label, value, cls]) =>
-          '<section class="card ' +
-          cls +
-          '"><small>' +
+        ([r, i, label, action]) =>
+          '<button type="button" data-action="' +
+          action +
+          '" data-id="' +
+          (action === "nav" ? r : "") +
+          '" data-table="' +
+          (action === "create" ? r : "") +
+          '"><span class="quick-icon">' +
+          icon(i) +
+          "</span><span>" +
+          label +
+          "</span></button>",
+      )
+      .join("") +
+    '</div><div class="cards stats-cards">' +
+    cards
+      .slice(1)
+      .map(
+        ([label, value]) =>
+          '<section class="card stat-card"><small>' +
           label +
           '</small><div class="value">' +
           value +
@@ -442,15 +649,7 @@ function dashboard() {
               "</strong></div>",
           )
           .join("")) +
-    '</section><section class="card"><h2>Layanan cepat</h2><div class="actions">' +
-    (allowed(RTCore.finance)
-      ? button("Catat iuran", "pay", "", "", "primary")
-      : "") +
-    (state.me.role !== "bendahara"
-      ? button("Ajukan surat", "create", "", "Surat")
-      : "") +
-    button("Lihat info RT", "nav", "Info") +
-    "</div></section></div></div>"
+    "</section></div></div>"
   );
 }
 function iuran() {
@@ -633,7 +832,24 @@ function tableHTML(headers, rows) {
     rows
       .map(
         (row) =>
-          "<tr>" + row.map((c) => "<td>" + c + "</td>").join("") + "</tr>",
+          "<tr>" +
+          row
+            .map(
+              (c, i) =>
+                '<td data-label="' +
+                esc(headers[i]) +
+                '" class="' +
+                (i === 0
+                  ? "record-title"
+                  : i === row.length - 1
+                    ? "record-action"
+                    : "") +
+                '">' +
+                c +
+                "</td>",
+            )
+            .join("") +
+          "</tr>",
       )
       .join("") +
     "</tbody></table>" +
@@ -1275,13 +1491,13 @@ async function run(fn) {
 }
 function login(message = "") {
   $("app").innerHTML =
-    '<main class="card login"><a class="brand" href="/">RT Manager<span>BUATWEB.BIZ.ID</span></a><h1>Selamat datang</h1><p class="muted">Masuk untuk mengurus kebutuhan lingkungan dan keluarga.</p><form id="login-form"><div class="field"><label for="email">Email terdaftar</label><input id="email" name="email" type="email" required autocomplete="email" value="' +
+    '<main class="card login"><a class="brand" href="/"><img src="icons/icon-192.png" alt="" class="login-logo">RT Manager<span>ADMINISTRASI LINGKUNGAN</span></a><h1>Selamat datang</h1><p class="muted">Masuk untuk mengurus kebutuhan lingkungan dan keluarga.</p><form id="login-form"><div class="field"><label for="email">Email terdaftar</label><input id="email" name="email" type="email" required autocomplete="email" value="' +
     esc(new URLSearchParams(location.search).get("email") || "") +
     '"></div><div class="field"><label for="code">Kode masuk dari email</label><input id="code" name="code" autocomplete="one-time-code" maxlength="8" placeholder="8 karakter"></div><button class="primary" name="mode" value="send">Kirim kode masuk</button><button name="mode" value="verify">Masuk</button><p id="login-message" class="notice" ' +
     (message ? "" : "hidden") +
     ">" +
     esc(message) +
-    '</p></form><p class="muted-caption">Belum mendapat akses? Minta undangan dari pengurus RT.</p><a class="button" href="?demo=1">Coba dengan data contoh</a></main>';
+    '</p></form><p class="muted-caption">Belum mendapat akses? Minta undangan dari pengurus RT.</p><a class="button demo-entry" href="?demo=1">Coba dengan data contoh</a><button type="button" class="install-login" data-action="install">Pasang ke layar utama</button></main>';
   $("login-form").onsubmit = async (e) => {
     e.preventDefault();
     const mode = e.submitter.value,
@@ -1335,12 +1551,9 @@ document.addEventListener("click", (e) => {
   if (!target) return;
   const { action, id, table } = target.dataset;
   run(async () => {
-    if (action === "nav") {
-      route = id;
-      filter = "";
-      render();
-      window.scrollTo(0, 0);
-    }
+    if (action === "nav") navigate(id);
+    if (action === "back") navigate("dashboard");
+    if (action === "install") await RTPWA.install();
     if (action === "menu")
       document.querySelector(".shell").classList.toggle("menu-open");
     if (action === "close") $("dialog").close();
@@ -1402,11 +1615,18 @@ document.addEventListener("click", (e) => {
     }
   });
 });
+window.addEventListener("popstate", () => {
+  if (!state) return;
+  if ($("dialog").open) {
+    $("dialog").close();
+  }
+  navigate(location.hash.slice(1) || "dashboard", false);
+});
 (async () => {
   if (new URLSearchParams(location.search).has("verify")) return verify();
   try {
     await refresh();
   } catch (error) {
-    login(demo ? error.message : "");
+    login(demo || !navigator.onLine ? error.message : "");
   }
 })();
